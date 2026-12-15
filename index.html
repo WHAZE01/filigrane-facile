@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Filigrane Facile — local</title>
+<title>Filigrane Facile</title>
 <meta name="claude:search" content="Outil pour ajouter un filigrane texte sur des PDF et des images, pour compresser des PDF , pour supprimer le fond d'une photo et pour signer un document avec une signature récupérée. L'accueil propose trois gros boutons : Filigrane (texte, opacité, angle, couleur avec aperçu), Compression (faible, moyenne, haute, avec taille estimée) Supprimer le fond (détourage automatique par IA, fond transparent, blanc ou coloré), à la manière de remove.bg, Organiser un PDF (fusionner, diviser, extraire, réordonner, tourner, supprimer et voir les pages en grand) et Signer un document (repère ou encadre une signature sur une page, retire le fond blanc et la pose sur un autre PDF ou image). Tout est traité dans le navigateur, sur ordinateur comme sur téléphone.">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Filigrane">
@@ -529,6 +529,14 @@ Document remis à ______</textarea>
       </div>
 
       <h2 style="margin-top:22px">3. Télécharger</h2>
+      <label style="margin-top:0">Compression</label>
+      <div class="bgrow" id="oCmp">
+        <label><input type="radio" name="ocmp" value="none" checked> Aucune</label>
+        <label><input type="radio" name="ocmp" value="low"> Faible</label>
+        <label><input type="radio" name="ocmp" value="medium"> Moyenne</label>
+        <label><input type="radio" name="ocmp" value="high"> Haute</label>
+      </div>
+      <div class="val" id="oCmpNote" style="display:none;margin-top:6px">Le fichier sera plus léger, mais les pages deviennent des images : le texte n'est plus sélectionnable.</div>
       <button id="oDl">⬇︎ Télécharger le PDF</button>
       <button id="oSel" disabled>⬇︎ Extraire les pages sélectionnées</button>
       <button id="oCut" disabled>✂ Diviser aux coupures</button>
@@ -1718,25 +1726,46 @@ const jszip=()=>zipP ||= new Promise((res,rej)=>{
   s.onload=()=>res(window.JSZip); s.onerror=()=>{ zipP=null; rej(new Error('outil ZIP indisponible, vérifiez la connexion')); };
   document.head.appendChild(s);
 });
+/* PDF final : pages organisées, puis compression si demandée (gardée seulement si plus léger) */
+const orgLvl=()=>document.querySelector('input[name=ocmp]:checked').value;
+$('oCmp').onchange=()=>{ $('oCmpNote').style.display=orgLvl()==='none'?'none':''; };
+async function orgOut(list,btn,tag){
+  const raw=await orgPdf(list), k=orgLvl();
+  if(k==='none') return raw;
+  const doc=await pdfjsLib.getDocument({data:new Uint8Array(await raw.arrayBuffer())}).promise;
+  const bytes=await compressPdf(doc,LEVELS[k],i=>btn.textContent=`Compression${tag||''}… page ${i} / ${doc.numPages}`);
+  return bytes.length<raw.size ? new Blob([bytes],{type:'application/pdf'}) : raw;
+}
+async function orgSave(blob,name,list,btn){
+  await offerFile(blob,name);
+  if(orgLvl()!=='none'){
+    const raw=await orgPdf(list);
+    toast(blob.size<raw.size ? `✓ Compressé : ${fmtSize(raw.size)} → ${fmtSize(blob.size)}`
+                             : 'Ce PDF est déjà léger : la compression ne le réduisait pas, il est gardé tel quel.');
+  }
+}
 async function orgBusy(btn,fn){
   const lbl=btn.textContent; btn.disabled=true; btn.textContent='Préparation…';
   try{ await fn(); }catch(e){ toast('Opération impossible : '+((e&&e.message)||e)); }
   btn.textContent=lbl; renderOrg();
 }
-async function orgMany(groups,label){
+async function orgMany(groups,label,btn){
   const b=base(P.file.name);
   if($('oZip').checked){
     const Z=await jszip(), z=new Z();
-    for(let i=0;i<groups.length;i++) z.file(`${b}-${label}-${i+1}.pdf`, await (await orgPdf(groups[i])).arrayBuffer());
+    for(let i=0;i<groups.length;i++) z.file(`${b}-${label}-${i+1}.pdf`, await (await orgOut(groups[i],btn,` ${i+1}/${groups.length}`)).arrayBuffer());
     await offerFile(await z.generateAsync({type:'blob'}), `${b}-${label}s.zip`);
   } else {
-    for(let i=0;i<groups.length;i++) await offerFile(await orgPdf(groups[i]), `${b}-${label}-${i+1}.pdf`);
+    for(let i=0;i<groups.length;i++) await offerFile(await orgOut(groups[i],btn,` ${i+1}/${groups.length}`), `${b}-${label}-${i+1}.pdf`);
   }
 }
-$('oDl').onclick=()=>orgBusy($('oDl'),async()=>offerFile(await orgPdf(P.items),base(P.file.name)+(P.srcs.length>1?'-fusion.pdf':'-organise.pdf')));
-$('oSel').onclick=()=>orgBusy($('oSel'),async()=>offerFile(await orgPdf(P.items.filter(it=>it.pk)),base(P.file.name)+'-extrait.pdf'));
-$('oCut').onclick=()=>orgBusy($('oCut'),()=>orgMany(orgParts(),'partie'));
-$('oEach').onclick=()=>orgBusy($('oEach'),()=>orgMany(P.items.map(it=>[it]),'page'));
+const sfx=()=>orgLvl()==='none'?'':'-compresse';
+$('oDl').onclick=()=>orgBusy($('oDl'),async()=>{ const L=P.items;
+  await orgSave(await orgOut(L,$('oDl')),base(P.file.name)+(P.srcs.length>1?'-fusion':'-organise')+sfx()+'.pdf',L); });
+$('oSel').onclick=()=>orgBusy($('oSel'),async()=>{ const L=P.items.filter(it=>it.pk);
+  await orgSave(await orgOut(L,$('oSel')),base(P.file.name)+'-extrait'+sfx()+'.pdf',L); });
+$('oCut').onclick=()=>orgBusy($('oCut'),()=>orgMany(orgParts(),'partie',$('oCut')));
+$('oEach').onclick=()=>orgBusy($('oEach'),()=>orgMany(P.items.map(it=>[it]),'page',$('oEach')));
 
 /* ---- Croix « Retirer » : vide l'outil pour charger un autre fichier ---- */
 const PH={ fil:$('preview').innerHTML, comp:$('cPreview').innerHTML, bg:$('bPreview').innerHTML };
